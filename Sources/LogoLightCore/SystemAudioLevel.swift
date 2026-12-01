@@ -22,32 +22,39 @@ public enum SystemSound {
 @available(macOS 14.2, *)
 @MainActor
 public final class SystemAudioLevel: SoundLevelSource {
-    private let meter = SharedMeter()
+    private let meter = AudioFeatureMeter()
     private let queue = DispatchQueue(label: "app.logolight.sound", qos: .userInteractive)
     private var tap = AudioObjectID(kAudioObjectUnknown)
     private var aggregate = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
     private var outputListener: AudioObjectPropertyListenerBlock?
     private var isListening = false
+    private var lastFailure: SoundError?
 
     public init() {}
 
-    public var loudness: Double { meter.loudness }
+    public var loudness: Double { meter.sample.loudness }
+    public var musicSample: MusicSample { meter.sample }
+    // A quiet or suspended output can stop delivering buffers. The meter reports silence
+    // for stale samples, and the tap stays open to hear the next playback.
+    public var captureError: SoundError? { lastFailure }
 
     public func start() throws {
         guard !isListening else { return }
         isListening = true
+        lastFailure = nil
         do {
             try open()
+            try observeDefaultOutputDevice()
         } catch {
             stop()
             throw error
         }
-        observeDefaultOutputDevice()
     }
 
     public func stop() {
         isListening = false
+        lastFailure = nil
         if let outputListener {
             var address = Self.defaultOutputAddress
             AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, outputListener)
@@ -155,58 +162,19 @@ public final class SystemAudioLevel: SoundLevelSource {
 
     /// Sets the tap up again when the default output device changes: the aggregate device was built
     /// around the old one.
-    private func observeDefaultOutputDevice() {
+    private func observeDefaultOutputDevice() throws {
         var address = Self.defaultOutputAddress
         let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             MainActor.assumeIsolated {
                 guard let self, self.isListening else { return }
                 self.close()
                 self.meter.reset()
-                try? self.open()
+                do { try self.open(); self.lastFailure = nil }
+                catch { self.close(); self.lastFailure = (error as? SoundError) ?? .cannotListen(status: -1) }
             }
         }
-        guard AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, listener) == noErr
-        else { return }
+        let status = AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main, listener)
+        guard status == noErr else { throw SoundError.cannotListen(status: status) }
         outputListener = listener
-    }
-}
-
-/// The meter, shared between the audio thread, which feeds it, and the main actor, which reads it.
-private final class SharedMeter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var meter = LoudnessMeter()
-
-    var loudness: Double {
-        lock.lock()
-        defer { lock.unlock() }
-        return meter.loudness
-    }
-
-    func reset() {
-        lock.lock()
-        meter = LoudnessMeter()
-        lock.unlock()
-    }
-
-    /// Feeds one IO cycle's buffers (32-bit float, interleaved or not: the RMS is over every channel).
-    func add(_ list: UnsafePointer<AudioBufferList>, sampleRate: Double) {
-        let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: list))
-        var sum = 0.0
-        var samples = 0
-        var channels = 0
-        for buffer in buffers {
-            guard let data = buffer.mData else { continue }
-            let count = Int(buffer.mDataByteSize) / MemoryLayout<Float>.size
-            let floats = UnsafeBufferPointer(start: data.assumingMemoryBound(to: Float.self), count: count)
-            for sample in floats { sum += Double(sample) * Double(sample) }
-            samples += count
-            channels += max(1, Int(buffer.mNumberChannels))
-        }
-        guard samples > 0, channels > 0, sampleRate > 0 else { return }
-        let rms = (sum / Double(samples)).squareRoot()
-        let seconds = Double(samples / channels) / sampleRate
-        lock.lock()
-        meter.add(rms: rms, seconds: seconds)
-        lock.unlock()
     }
 }

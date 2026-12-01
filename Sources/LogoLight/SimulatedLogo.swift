@@ -1,9 +1,8 @@
-#if DEBUG
 import CoreGraphics
 import Foundation
 import LogoLightCore
 
-/// A pretend logo for Macs without one (debug builds only): `LOGOLIGHT_SIMULATE=1 .build/debug/LogoLight`.
+/// An isolated pretend logo in debug and release builds: `LOGOLIGHT_SIMULATE=1 .build/debug/LogoLight`.
 ///
 /// It stands in for corebrightnessd's light emitter, on the wall clock, so the whole app runs as on the
 /// MacBook Pro and the menu's live view shows what the logo would do: effects, brightness and Morse
@@ -112,10 +111,26 @@ extension LogoController {
         return LogoController(
             reader: LogoStatusReader(hardware: service.hardware),
             emitter: LightEmitter(service: service, clock: LightEmitter.uptime),
-            admin: AppleScriptAdminShell(),
-            sudo: SudoRunner(),
-            isRuleInstalled: { false }
+            admin: DeniedAdminShell(),
+            sudo: DeniedSudo(),
+            isRuleInstalled: { false },
+            soundSource: SimulatedMusic()
         )
     }
 }
-#endif
+
+/// Synthetic features only; never opens a microphone or a system audio tap.
+@MainActor
+private final class SimulatedMusic: SoundLevelSource {
+    private var started: Double?
+    func start() { if started == nil { started = ProcessInfo.processInfo.systemUptime } }
+    func stop() { started = nil }
+    var loudness: Double { musicSample.loudness }
+    var musicSample: MusicSample {
+        guard let started else { return MusicSample(loudness: 0, bassLoudness: 0, audible: false) }
+        let phase = (ProcessInfo.processInfo.systemUptime - started).truncatingRemainder(dividingBy: 20)
+        guard phase < 12 else { return MusicSample(loudness: 0, bassLoudness: 0, audible: false) }
+        let beat = max(0, sin(phase * Double.pi * 4))
+        return MusicSample(loudness: 0.25 + 0.75 * beat, bassLoudness: beat * beat, audible: true)
+    }
+}

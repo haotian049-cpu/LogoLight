@@ -381,6 +381,8 @@ final class FakeSound: SoundLevelSource {
     var time: @MainActor () -> Double = { 0 }
     /// Thrown by `start()`, e.g. without permission to hear the sound.
     var error: Error?
+    var captureFailure: SoundError?
+    var captureError: SoundError? { captureFailure }
     private(set) var starts = 0
     private(set) var stops = 0
     private(set) var isListening = false

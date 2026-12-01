@@ -11,6 +11,16 @@ public protocol SoundLevelSource: AnyObject {
     /// How loud the sound is right now, from 0 (silence) to 1 (as loud as it has been lately). See
     /// `LoudnessMeter`.
     var loudness: Double { get }
+    var musicSample: MusicSample { get }
+    var captureError: SoundError? { get }
+}
+
+public extension SoundLevelSource {
+    var musicSample: MusicSample {
+        let level = loudness
+        return MusicSample(loudness: level, bassLoudness: level, audible: level > 0.01)
+    }
+    var captureError: SoundError? { nil }
 }
 
 /// Why the sound can't be followed.
@@ -24,11 +34,10 @@ public enum SoundError: Error, Equatable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .unsupportedSystem:
-            "Following the sound needs macOS 14.2 or later."
+            "音乐响应需要 macOS 14.2 或更新版本。"
         case let .cannotListen(status):
-            "LogoLight couldn't listen to the sound your Mac plays (Core Audio error \(status)). "
-                + "Allow LogoLight under System Audio Recording Only in System Settings › Privacy & Security "
-                + "› Screen & System Audio Recording."
+            "系统音频采集暂不可用（Core Audio 状态 \(status)）。"
+                + "请检查音频设备，并在系统设置 → 隐私与安全性 → 屏幕与系统音频录制中允许仅录制系统音频。"
         }
     }
 }

@@ -1,24 +1,38 @@
 import AppKit
+import LogoLightCore
 
-// The lid guard (see `LidSleepBlocker`): no app, it only waits for the app that started it to exit.
-if let index = CommandLine.arguments.firstIndex(of: LidSleep.guardArgument),
-   CommandLine.arguments.indices.contains(index + 1), let pid = pid_t(CommandLine.arguments[index + 1]) {
-    LidSleep.runGuard(for: pid)
+// A second ordinary launch activates the existing instance rather than fighting over hardware or Live Activities.
+let localEnvironment = ProcessInfo.processInfo.environment
+if !LocalLaunchPolicy.isolationFlags.contains(where: { localEnvironment[$0] != nil }),
+   !CommandLine.arguments.contains("--lid-guard"),
+   let bundleID = Bundle.main.bundleIdentifier,
+   let existing = NSWorkspace.shared.runningApplications.first(where: {
+       $0.bundleIdentifier == bundleID && $0.processIdentifier != ProcessInfo.processInfo.processIdentifier
+   }) {
+    existing.activate(options: [.activateAllWindows])
+    exit(0)
+}
+
+// Closed-lid mode is intentionally disabled.
+if CommandLine.arguments.contains("--lid-guard") {
+    print("Closed-lid mode is disabled.")
+    exit(2)
 }
 
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate
-// Menu bar only: no Dock icon, no main menu. (The bundled app also sets LSUIElement.)
-app.setActivationPolicy(.accessory)
+if localEnvironment["LOGOLIGHT_SMOKE_WINDOW"] == "1" {
+    app.setActivationPolicy(.regular)
+} else {
+    app.setActivationPolicy(.accessory)
+}
 
-// Quit through AppKit on `kill`/`pkill` (as `make run`, `install` and `uninstall` do), Ctrl-C and a
-// closed terminal, so the logo is returned to normal first (`applicationWillTerminate`). By default
-// these signals end the process on the spot. Kept here so the sources live as long as the app.
+// Route SIGTERM / SIGINT / SIGHUP through AppKit termination so lighting is restored cleanly on exit.
 let signalSources = [SIGTERM, SIGINT, SIGHUP].map { number in
     signal(number, SIG_IGN)
     let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
-    source.setEventHandler { MainActor.assumeIsolated { NSApp.terminate(nil) } }
+    source.setEventHandler { MainActor.assumeIsolated { LocalTermination.request() } }
     source.resume()
     return source
 }

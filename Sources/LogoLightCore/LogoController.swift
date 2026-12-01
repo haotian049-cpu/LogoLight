@@ -453,6 +453,17 @@ public final class LogoController {
         if !isSwitching, status().setting == .on { animator?.resume() }
     }
 
+    /// Recovers the enabled native state after an earlier version left the Logo disabled.
+    func restoreEnabledLighting() throws {
+        guard let emitter, status().isSupported else { throw LocalControlError.unavailable }
+        guard let setting = emitter.setting else { throw LocalControlError.writeRejected }
+        if setting == .off {
+            guard emitter.setSetting(.on), emitter.setting == .on else { throw LocalControlError.writeRejected }
+            knownSetting = .on
+        }
+        restoreNormalLighting()
+    }
+
     /// Returns the logo to normal (fully lit), e.g. before quitting or after an effect was
     /// interrupted by a crash. The chosen effect and brightness are kept. With the lid closed,
     /// normal is dark, so a logo lit by `lightsWithLidClosed` goes dark.
@@ -471,14 +482,20 @@ public final class LogoController {
     /// on or off still changes the setting, without the fade; off, Codeman sees it and stops.
     public private(set) var isLent = false
 
-    /// Lends the logo: pauses the effect and stops writing to the logo, leaving it as it is.
-    public func lend() {
-        guard !isLent else { return }
-        isLent = true
+    /// Stops local animations and pending wake tasks without writing to `corebrightnessd`.
+    /// Used when preflight rejects hardware ownership so another controller is never disturbed.
+    public func cancelLocalTasks() {
         pendingWake?.cancel()
         pendingWake = nil
         animator?.pause()
         switchFadeTask?.cancel()
+    }
+
+    /// Lends the logo: pauses the effect and stops writing to the logo, leaving it as it is.
+    public func lend() {
+        guard !isLent else { return }
+        isLent = true
+        cancelLocalTasks()
     }
 
     /// Takes the logo back, as after a wake: the effect or brightness chosen comes back, also one
@@ -618,6 +635,9 @@ public final class LogoController {
         guard emitter?.isLidOverridden == true else { return false }
         return reader.isExternalDisplayAwake() == true || reader.hasExternalDisplay() == false
     }
+
+    /// Read-only open-display gate for the local breathing adapter.
+    public var hasAwakeBuiltInDisplay: Bool { reader.isDisplayAwake() == true }
 
     private var isLitAndAwake: Bool { isDisplayAwake && status().setting == .on }
 

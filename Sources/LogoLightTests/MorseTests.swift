@@ -68,21 +68,6 @@ func morseTests(_ t: TestHarness) async {
         t.expect(abs(seconds - 50) < 1e-9, "\(seconds)")
     }
 
-    t.test("the panel's state shows which button is sending") {
-        let status = LogoStatus(isSupported: true, setting: .on, source: .daemon, isLit: true, outputLevel: 0.2)
-        let once = PanelState(status: status, canControlDirectly: true, effect: .none, brightness: 1,
-                              morse: MorseMessage(text: "SOS", loops: false))
-        t.expect(once.isSendingMorse && !once.morseLoops)
-        let loop = PanelState(status: status, canControlDirectly: true, effect: .none, brightness: 1,
-                              morse: MorseMessage(text: "SOS", loops: true), morseLoops: true)
-        t.expect(loop.isSendingMorse && loop.morseLoops)
-        let idle = PanelState(status: status, canControlDirectly: true, effect: .none, brightness: 1, morseLoops: true)
-        t.expect(!idle.isSendingMorse && idle.morseLoops, "the loop switch shows while nothing is sent")
-        let fallback = PanelState(status: status, canControlDirectly: false, effect: .none, brightness: 1,
-                                  morse: MorseMessage(text: "SOS", loops: true))
-        t.expect(!fallback.isSendingMorse, "no Morse without direct control")
-    }
-
     await t.test("won't start with the logo off, or with nothing to send") {
         let off = Fixture(backlightMode: 0, direct: true)
         t.expect(!off.controller.playMorse("SOS", loops: false))

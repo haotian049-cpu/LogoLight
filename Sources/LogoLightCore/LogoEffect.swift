@@ -74,6 +74,10 @@ public final class LogoAnimator {
     /// macOS 14.2), and the effect isn't offered.
     private let soundSource: SoundLevelSource?
     private var task: Task<Void, Never>?
+    private var soundBreathingTask: Task<Void, Never>?
+    public var musicSettings: MusicSettings? { didSet { soundFailure = nil } }
+    public private(set) var soundFailure: String?
+    public private(set) var isBreathingForSilence = false
     private var isAdjusting = false {
         didSet { updateActivity() }
     }
@@ -117,6 +121,17 @@ public final class LogoAnimator {
 
     /// How long a change of brightness takes to fade, e.g. while the slider moves.
     public var brightnessFadeDuration = 0.25
+
+    /// Local Phase 1 period; nil preserves the upstream measured cycle unchanged.
+    public var breathingPeriod: Double?
+
+    public func steps(for effect: LogoEffect, startingLit: Bool) -> [FadeStep] {
+        let cycle = effect.cycle(startingLit: startingLit)
+        guard effect == .breathe, let breathingPeriod else { return cycle }
+        let period = BreathingSettings(period: breathingPeriod).period
+        let scale = period / cycle.reduce(0) { $0 + $1.fade + $1.hold }
+        return cycle.map { FadeStep(lit: $0.lit, fade: $0.fade * scale, hold: $0.hold * scale) }
+    }
     /// How long the logo takes to settle at the chosen brightness after an effect stops, a wake or
     /// a launch. Slower than the slider, so coming back from dark doesn't snap on.
     public var transitionDuration = 0.8
@@ -159,7 +174,7 @@ public final class LogoAnimator {
             playSound()
         } else {
             let isDark = (emitter.fadeLevel ?? 1) < level / 2
-            play(effect.cycle(startingLit: isDark))
+            play(steps(for: effect, startingLit: isDark))
         }
     }
 
@@ -282,12 +297,14 @@ public final class LogoAnimator {
     /// Follows the sound (see `SoundFollower`) until stopped. If the sound can't be heard, the effect is
     /// dropped and the owner told (`onSoundFailed`).
     private func playSound() {
+        soundFailure = nil
         guard let soundSource else { return soundFailed(SoundError.unsupportedSystem) }
         do {
             try soundSource.start()
         } catch {
             return soundFailed(error)
         }
+        if musicSettings != nil { return playAdaptiveSound(soundSource) }
         isPlaying = true
         task = Task { [weak self] in
             var follower = SoundFollower()
@@ -309,7 +326,95 @@ public final class LogoAnimator {
         }
     }
 
+    /// The monitor only reads while the breathing child owns the emitter. Before music writes,
+    /// cancel and await that child, so the two paths never issue LED commands concurrently.
+    private func playAdaptiveSound(_ source: SoundLevelSource) {
+        isPlaying = true
+        task = Task { [weak self] in
+            var response = MusicResponse()
+            var follower = SoundFollower()
+            var previous = self?.emitter.currentTime ?? 0
+            var lastMusicWrite = -Double.infinity
+            while let self, !Task.isCancelled, self.isDisplayAwake() {
+                if let failure = source.captureError { self.soundFailed(failure); return }
+                let now = self.emitter.currentTime
+                let settings = self.musicSettings ?? MusicSettings()
+                let sample = source.musicSample
+                let intensity = response.update(sample: sample, delta: now - previous, settings: settings)
+                previous = now
+                if let intensity {
+                    if let breathing = self.soundBreathingTask {
+                        breathing.cancel()
+                        await breathing.value
+                        guard !Task.isCancelled, self.isDisplayAwake() else { break }
+                        self.soundBreathingTask = nil
+                        self.isBreathingForSilence = false
+                        follower = SoundFollower()
+                    }
+                    // A fixed 0.05 raw deadband swallowed small dynamics at dim settings.
+                    // Retain a 0.02 floor for the daemon's frame/landing tolerance.
+                    follower.deadband = max(0.02, self.level * 0.05)
+                    follower.riseTime = settings.preset == .piano ? 0.22 : 0.18
+                    follower.fallTime = settings.preset == .piano ? 0.4 : 0.1
+                    let target = follower.level(forLoudness: intensity, peak: self.level)
+                    if now - lastMusicWrite >= 0.06, let level = self.emitter.fadeLevel {
+                        switch follower.decide(now: level, target: target) {
+                        case .none: break
+                        case .hold:
+                            self.emitter.holdNow(); lastMusicWrite = now
+                        case let .move(up, target, time):
+                            self.emitter.move(up: up, from: level, toward: target, in: time); lastMusicWrite = now
+                        }
+                    }
+                } else if self.soundBreathingTask == nil, !sample.audible {
+                    self.isBreathingForSilence = true
+                    self.beginSoundBreathing()
+                }
+                do { try await self.sleep(Self.soundTick) } catch { break }
+            }
+            guard let self, !Task.isCancelled else { return }
+            let endingBreathing = self.soundBreathingTask
+            endingBreathing?.cancel()
+            await endingBreathing?.value
+            // A newer resume owns both handles and the source after any cancellation.
+            guard !Task.isCancelled else { return }
+            self.soundBreathingTask = nil
+            source.stop()
+            self.taskDidEnd()
+        }
+    }
+
+    /// Reuses the measured upstream breathing fades, keeping the tap running to detect resume.
+    private func beginSoundBreathing() {
+        soundBreathingTask = Task { [weak self] in
+            guard let self else { return }
+            let dark = (self.emitter.fadeLevel ?? 1) < self.level / 2
+            let cycle = self.steps(for: .breathe, startingLit: dark)
+            while !Task.isCancelled, self.isDisplayAwake() {
+                var owed = 0.0
+                for step in cycle {
+                    guard !Task.isCancelled, self.isDisplayAwake() else { return }
+                    do {
+                        let took = try await self.emitter.timedFade(to: step.lit ? self.level : 0,
+                                                                  over: step.fade, sleep: self.sleep)
+                        owed += max(0, took - step.fade)
+                        let hold = max(0, step.hold - owed)
+                        owed -= step.hold - hold
+                        try await self.sleep(hold)
+                    } catch { return }
+                }
+            }
+        }
+    }
+
     private func soundFailed(_ error: Error) {
+        if musicSettings != nil {
+            soundFailure = error.localizedDescription
+            effect = .breathe
+            onSoundFailed?(error)
+            resume()
+            return
+        }
         effect = .none
         onSoundFailed?(error)
         adjustBrightness(over: transitionDuration)
@@ -359,6 +464,9 @@ public final class LogoAnimator {
     /// Stops whatever is animating, and stops listening to the sound unless the Sound effect is about to
     /// carry on (`keepingSound`).
     private func cancel(keepingSound: Bool = false) {
+        soundBreathingTask?.cancel()
+        soundBreathingTask = nil
+        isBreathingForSilence = false
         task?.cancel()
         task = nil
         isPlaying = false

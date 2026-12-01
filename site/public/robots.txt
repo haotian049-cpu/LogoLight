@@ -1,9 +1,0 @@
-# LogoLight's website. Every crawler is welcome: search engines, and AI assistants that answer questions
-# about the MacBook Pro's Apple logo, for search, for answers and for training alike.
-# (Cloudflare may add its content-signals preamble above this file.)
-
-User-agent: *
-Content-Signal: search=yes, ai-input=yes, ai-train=yes
-Allow: /
-
-Sitemap: https://logolight.app/sitemap.xml

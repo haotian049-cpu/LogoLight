@@ -139,6 +139,8 @@ public final class LightEmitter {
     /// sleeps asked for: a real sleep runs late (a 10 ms one by about 2 ms, measured), and an ease-out
     /// that counts its sleeps lets the daemon move it a frame further than planned.
     private let clock: @MainActor () -> Double
+    /// Same injected monotonic clock used by fades and adaptive audio policy.
+    public var currentTime: Double { clock() }
 
     /// Which way the logo was last told to fade (`true` is toward lit), or `nil` when that isn't
     /// known: at launch, and once the display sleeps or wakes (`corebrightnessd` changes the state

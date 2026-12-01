@@ -28,10 +28,12 @@
 	<string>14.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>LSMultipleInstancesProhibited</key>
+	<true/>
 	<key>LogoLightStepsAsideForCodeman</key>
 	<integer>1</integer>
 	<key>NSAudioCaptureUsageDescription</key>
-	<string>With the Sound effect on, LogoLight listens to the sound your Mac plays so the Apple logo can glow with it. Nothing is recorded or kept.</string>
+	<string>音乐响应使用本机播放的系统音频分析能量与节奏，驱动 Logo 灯光。不会使用麦克风，不保存或上传原始音频。</string>
 	<key>NSHumanReadableCopyright</key>
 	<string>Copyright © 2026 Ark0N. Not affiliated with Apple Inc.</string>
 </dict>
